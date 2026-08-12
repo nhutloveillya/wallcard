@@ -18,6 +18,7 @@ git clone https://github.com/nhutloveillya/wallcard.git ~/.config/quickshell/wal
 ## Configuration
 
 You can copy config.json.example to your new config
+
 Example config:
 
 ```json
@@ -30,6 +31,7 @@ Example config:
 ```
 
 Moreover, you can change wallpaper changing command in `command.sh`
+
 Example for swww:
 
 ```bash
