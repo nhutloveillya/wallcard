@@ -5,49 +5,43 @@ import Quickshell.Io
 import Quickshell.Wayland
 import QtQuick.Effects
 
-// Standalone wallpaper carousel.
-//
-// This started life as a plugin component written for the Noctalia shell
-// (which loaded it through a generic wrapper: cfg passthrough,
-// getFocusedScreen() callback, extraDirectories for multi-monitor
-// pre-caching, hasWallpaperConfigured/shellSettingsHint for its own
-// settings UI, etc.). That integration layer has been removed — this file
-// no longer expects a host shell to hand it a plugin API. It only keeps the
-// carousel's visuals/behaviour and wires them directly to config.json,
-// cache.sh and commands.sh so it can be dropped into any ordinary
-// Quickshell config and just work.
+// Standalone wallpaper carousel wired to config.json, cache.sh and commands.sh.
 Item {
     id: root
 
-    // ── Minimal public surface (used by shell.qml) ─────────────────────────
+    // ── Public surface (used by shell.qml) ───────────────────────────────────
     property string defaultWallpaperFolder: ""
     property string currentWallpaperPath: ""   // full path; used to highlight current item on open
-    property var cfg: ({})                     // presentation/behaviour tuning (see below)
+    property var cfg: ({})                     // presentation/behaviour tuning
 
     signal wallpaperPicked(string fullPath, string screenName)
 
-    readonly property var overlayScreen: overlay.screen     // read-only, informational
-    readonly property bool overlayVisible: overlay.visible  // read-only, so a host can Qt.quit() on close
+    readonly property bool overlayVisible: overlay.visible
 
-    // Fixed layer-shell namespace (no longer host-configurable).
     readonly property string _namespace: "quickshell:wallpaperCarousel"
+    readonly property string _homeDir: Quickshell.env("HOME") || ""
+
+    function _expandPath(p) {
+        let s = (p ?? "").trim();
+        if (!s || !root._homeDir) return s;
+        if (s === "~") return root._homeDir;
+        if (s.startsWith("~/")) return root._homeDir + s.slice(1);
+        return s.replace(/\$\{HOME\}|\$HOME/g, root._homeDir);
+    }
 
     // ── Derived settings with defaults ────────────────────────────────────────
     readonly property string wallpaperFolder: {
-        const ov = (cfg.wallpaperDirectory ?? "").trim();
-        return ov || defaultWallpaperFolder;
+        const ov = _expandPath(cfg.wallpaperDirectory);
+        return ov || _expandPath(defaultWallpaperFolder);
     }
 
-    // Cached-thumbnail folder (produced by cache.sh). When set, the carousel
-    // displays thumbnails from here instead of decoding full-resolution
-    // originals, retrying until a given thumbnail has been generated.
-    // Wallpapers are still *applied* using the original full-resolution file.
-    readonly property string cachePath: (cfg.cachePath ?? "").trim()
+    // Cached-thumbnail folder (produced by cache.sh). Falls back to originals if missing.
+    readonly property string cachePath: _expandPath(cfg.cachePath).replace(/\/+$/, "")
 
     function _thumbUrl(fileUrl) {
         if (!root.cachePath) return fileUrl;
         const name = fileUrl.toString().split('/').pop();
-        return "file://" + root.cachePath.replace(/\/+$/, "") + "/" + name;
+        return "file://" + root.cachePath + "/" + name;
     }
 
     readonly property string _carouselMode: cfg.carouselMode ?? "wrap"
@@ -115,16 +109,6 @@ Item {
                 fileUrl:  model.get(i, "fileUrl").toString()
             });
         return entries;
-    }
-
-    function _findCurrentIndex() {
-        const fileName = (root.currentWallpaperPath || "").split('/').pop();
-        if (!fileName) return 0;
-        for (let i = 0; i < folderModel.count; i++) {
-            if (folderModel.get(i, "fileName") === fileName)
-                return i;
-        }
-        return 0;
     }
 
     function _populateStableModel(entries) {
@@ -282,12 +266,14 @@ Item {
                 }
 
                 carousel.heldIndex = -1;
-                holdTimer.start();
+                if (carousel.enableHoldExpand)
+                    holdTimer.start();
             }
 
             readonly property int itemWidth:    parseInt(root.cfg.itemWidth)  || 300
             readonly property int itemHeight:   parseInt(root.cfg.itemHeight) || 420
-            readonly property int borderWidth:  (root.cfg.borderWidth  !== undefined) ? parseInt(root.cfg.borderWidth)  : 3
+            readonly property int borderWidth:  (root.cfg.borderWidth  !== undefined) ? parseInt(root.cfg.borderWidth)  : 6
+            readonly property color borderColor: (root.cfg.borderColor && root.cfg.borderColor.length > 0) ? root.cfg.borderColor : "#99FFFFFF"
             readonly property int overlayOpacity: (root.cfg.overlayOpacity !== undefined) ? parseInt(root.cfg.overlayOpacity) : 80
             readonly property int cornerRadius: (root.cfg.cornerRadius !== undefined) ? parseInt(root.cfg.cornerRadius) : 0
             readonly property bool enableRounding: cornerRadius > 0
@@ -300,9 +286,47 @@ Item {
             }
             readonly property bool expandSelected: !!(root.cfg.expandSelected === true || root.cfg.expandSelected === "true")
             readonly property real expandMultiplier: ((root.cfg.expandMultiplier !== undefined) ? parseInt(root.cfg.expandMultiplier) : 120) / 100.0
+            readonly property real expandHeightMultiplier: ((root.cfg.expandHeightMultiplier !== undefined) ? parseInt(root.cfg.expandHeightMultiplier) : 100) / 100.0
+            readonly property real selectedItemWidth: expandSelected ? Math.round(itemWidth * expandMultiplier) : itemWidth
+            readonly property real selectedItemHeight: expandSelected ? Math.round(itemHeight * expandHeightMultiplier) : itemHeight
             readonly property bool enableHoldExpand: !!(root.cfg.enableHoldExpand === true || root.cfg.enableHoldExpand === "true")
             readonly property real holdExpandRatio: ((root.cfg.holdExpandRatio !== undefined) ? parseFloat(root.cfg.holdExpandRatio) : 35.0) / 100.0
             readonly property int holdDelay: (root.cfg.holdDelay !== undefined) ? parseInt(root.cfg.holdDelay) : 1500
+
+            readonly property size _normalSourceSize: Qt.size(Math.round(expandSelected ? selectedItemWidth : itemWidth), Math.round(expandSelected ? selectedItemHeight : itemHeight))
+            readonly property size _heldSourceSize: Qt.size(Math.max(1, Math.round(width * holdExpandRatio)), Math.max(1, Math.round(height * holdExpandRatio)))
+
+            function handleKey(event, view, isListView) {
+                if (carousel.confirmingIndex >= 0) { event.accepted = true; return; }
+                if (event.key === Qt.Key_Escape) {
+                    root.close(); event.accepted = true;
+                } else if (event.key === Qt.Key_F && (event.modifiers & Qt.ControlModifier)) {
+                    carousel.searchVisible = true;
+                    searchInput.forceActiveFocus();
+                    event.accepted = true;
+                } else if (event.key === Qt.Key_Left || event.key === Qt.Key_H) {
+                    if (isListView && view.currentIndex <= 0) {
+                        if (root._wrapsIndex && view.count > 0) view.currentIndex = view.count - 1;
+                    } else {
+                        view.decrementCurrentIndex();
+                    }
+                    event.accepted = true;
+                } else if (event.key === Qt.Key_Right || event.key === Qt.Key_L) {
+                    if (isListView && view.currentIndex >= view.count - 1) {
+                        if (root._wrapsIndex && view.count > 0) view.currentIndex = 0;
+                    } else {
+                        view.incrementCurrentIndex();
+                    }
+                    event.accepted = true;
+                } else if (isListView && event.key === Qt.Key_Home) {
+                    view.currentIndex = 0; event.accepted = true;
+                } else if (isListView && event.key === Qt.Key_End) {
+                    view.currentIndex = view.count - 1; event.accepted = true;
+                } else if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
+                    if (view.currentItem) view.currentItem.pickWallpaper();
+                    event.accepted = true;
+                }
+            }
 
             property int heldIndex: -1
 
@@ -402,7 +426,7 @@ Item {
                         onClicked: delegateRoot.pickWallpaper()
                     }
 
-                    readonly property real extraSpace:     carousel.itemWidth * carousel.expandMultiplier - carousel.itemWidth
+                    readonly property real extraSpace:     carousel.selectedItemWidth - carousel.itemWidth
                     readonly property real heldExtraSpace: carousel.width * carousel.holdExpandRatio - carousel.itemWidth
 
                     readonly property real visualXOffset: {
@@ -431,8 +455,8 @@ Item {
                         readonly property bool isConfirmed: carousel.confirmingIndex === delegateRoot.index
                         readonly property bool isHeld: carousel.heldIndex === delegateRoot.index
 
-                        width:  isHeld ? (carousel.width  * carousel.holdExpandRatio) : ((carousel.expandSelected && isCurrent) ? (carousel.itemWidth * carousel.expandMultiplier) : carousel.itemWidth)
-                        height: isHeld ? (carousel.height * carousel.holdExpandRatio) : parent.height
+                        width:  isHeld ? (carousel.width  * carousel.holdExpandRatio) : ((carousel.expandSelected && isCurrent) ? carousel.selectedItemWidth : carousel.itemWidth)
+                        height: isHeld ? (carousel.height * carousel.holdExpandRatio) : ((carousel.expandSelected && isCurrent) ? carousel.selectedItemHeight : parent.height)
 
                         Behavior on anchors.horizontalCenterOffset { NumberAnimation { duration: 400; easing.type: Easing.InOutCubic } }
                         Behavior on width  { NumberAnimation { duration: 400; easing.type: Easing.InOutCubic } }
@@ -441,12 +465,11 @@ Item {
                         readonly property bool isOtherConfirming: carousel.confirmingIndex >= 0 && !isConfirmed
                         readonly property bool isHovered: delegateMouseArea.containsMouse && carousel.confirmingIndex < 0
 
-                        readonly property real baseScale:  0.75
-                        readonly property real scaleRange: carousel.selectedScale - 0.75
+                        readonly property real baseScale:  0.70
+                        readonly property real scaleRange: carousel.selectedScale - baseScale
 
                         scale:   isConfirmed ? 1.6 : isOtherConfirming ? (baseScale + scaleRange * delegateRoot.falloff) * 0.8 : isHovered ? baseScale + (scaleRange + 0.20) * delegateRoot.falloff : baseScale + scaleRange * delegateRoot.falloff
                         opacity: (isConfirmed ? 0.0 : isOtherConfirming ? 0.0 : isHovered ? 1.0 : 0.1 + 0.9 * delegateRoot.falloff) * delegateRoot._dupeFade
-                        layer.enabled: opacity < 1 && opacity > 0 && !isConfirmed
 
                         Behavior on scale   { NumberAnimation { duration: 300; easing.type: Easing.OutBack } }
                         Behavior on opacity { NumberAnimation { duration: 300 } }
@@ -464,7 +487,7 @@ Item {
                                 width: parent.width; height: parent.height
                                 radius: carousel.cornerRadius
                                 visible: false
-                                layer.enabled: true
+                                layer.enabled: carousel.enableRounding
                             }
 
                             layer.enabled: carousel.enableRounding
@@ -475,14 +498,42 @@ Item {
                                 maskThresholdMin: 0.5
                             }
 
-                            Image {
+                            // Frosted glass border tinted from the wallpaper without decoding the image twice.
+                            Item {
                                 anchors.fill: parent
-                                source: root._thumbUrl(delegateRoot.fileUrl)
-                                sourceSize: (carousel.heldIndex === delegateRoot.index) ? Qt.size(width, height) : Qt.size(carousel.itemWidth, carousel.itemHeight)
-                                fillMode: Image.Stretch
-                                asynchronous: true
-                                cache: false
-                                visible: innerImage.status === Image.Ready
+                                clip: true
+                                visible: carousel.borderWidth > 0 && innerImage.status === Image.Ready
+
+                                layer.enabled: carousel.borderWidth > 0 && innerImage.status === Image.Ready
+                                layer.effect: MultiEffect {
+                                    blurEnabled: true
+                                    blur: 0.5
+                                    blurMax: 24
+                                    saturation: 0.20
+                                    brightness: -0.10
+                                }
+
+                                ShaderEffectSource {
+                                    id: borderSource
+                                    anchors.fill: parent
+                                    sourceItem: innerImage
+                                    hideSource: false
+                                    live: false
+                                    scale: 2.0
+                                    transformOrigin: Item.Center
+                                }
+                            }
+
+                            Rectangle {
+                                anchors.fill: parent
+                                visible: carousel.borderWidth > 0 && innerImage.status === Image.Ready
+                                gradient: Gradient {
+                                    orientation: Gradient.Vertical
+                                    GradientStop { position: 0.00; color: "#28FFFFFF" }
+                                    GradientStop { position: 0.28; color: "#0CFFFFFF" }
+                                    GradientStop { position: 0.72; color: "#12000000" }
+                                    GradientStop { position: 1.00; color: "#24000000" }
+                                }
                             }
 
                             Item {
@@ -500,37 +551,55 @@ Item {
                                     width: parent.width + (parent.height * Math.abs(carousel.skewFactor)) + 50
                                     height: parent.height
                                     fillMode: Image.PreserveAspectCrop
-                                    source: root._thumbUrl(delegateRoot.fileUrl)
-                                    sourceSize: (carousel.heldIndex === delegateRoot.index) ? Qt.size(width, height) : Qt.size(carousel.itemWidth, carousel.itemHeight)
+
+                                    readonly property string _thumbPath: root._thumbUrl(delegateRoot.fileUrl)
+                                    property bool _usingFallback: false
+                                    property bool _reloading: false
+                                    property int _retryCount: 0
+
+                                    on_ThumbPathChanged: {
+                                        _usingFallback = false;
+                                        _retryCount = 0;
+                                    }
+
+                                    source: _reloading ? "" : (_usingFallback ? delegateRoot.fileUrl : _thumbPath)
+                                    sourceSize: (carousel.heldIndex === delegateRoot.index) ? carousel._heldSourceSize : carousel._normalSourceSize
                                     asynchronous: true
-                                    cache: false
+                                    cache: true
 
                                     transform: Matrix4x4 {
                                         property real s: -carousel.skewFactor
                                         matrix: Qt.matrix4x4(1, s, 0, 0,  0, 1, 0, 0,  0, 0, 1, 0,  0, 0, 0, 1)
                                     }
 
-                                    // Thumbnail not generated yet (cache.sh still running) — retry until it appears.
+                                    // Retry briefly while cache.sh generates the thumbnail, then fall back to the original.
                                     Timer {
                                         id: thumbRetryTimer
-                                        interval: 1000
+                                        interval: 800
                                         repeat: false
                                         onTriggered: {
-                                            const s = innerImage.source;
-                                            innerImage.source = "";
-                                            innerImage.source = s;
+                                            if (!overlay.visible || innerImage._usingFallback) return;
+                                            innerImage._reloading = true;
+                                            Qt.callLater(() => { innerImage._reloading = false; });
                                         }
                                     }
 
                                     onStatusChanged: {
-                                        if (status === Image.Error && root.cachePath) {
-                                            thumbRetryTimer.start();
+                                        if (status === Image.Ready) {
+                                            borderSource.scheduleUpdate();
+                                        } else if (status === Image.Error && root.cachePath && !_usingFallback && !_reloading) {
+                                            if (_retryCount < 8) {
+                                                _retryCount++;
+                                                thumbRetryTimer.start();
+                                            } else {
+                                                _usingFallback = true;
+                                            }
                                         }
                                     }
 
                                     Text {
                                         anchors.centerIn: parent
-                                        visible: innerImage.status === Image.Error && root.cachePath
+                                        visible: innerImage.status === Image.Error && root.cachePath && !innerImage._usingFallback
                                         text: "Caching…"
                                         color: "#BBBBBB"
                                         font.pixelSize: 14
@@ -551,7 +620,7 @@ Item {
                 model: (root._isInfinite && !carousel.searchActive) ? stableModel : null
                 delegate: carouselDelegate
 
-                pathItemCount: Math.max(1, Math.min(stableModel.count, Math.ceil(width / carousel.itemWidth) + 4))
+                pathItemCount: Math.max(1, Math.min(stableModel.count, Math.ceil(width / carousel.itemWidth) + 6))
                 cacheItemCount: 4
 
                 preferredHighlightBegin: 0.5
@@ -563,28 +632,13 @@ Item {
 
                 focus: root._isInfinite && !carousel.searchVisible && overlay.visible
 
-                Keys.onPressed: event => {
-                    if (carousel.confirmingIndex >= 0) { event.accepted = true; return; }
-                    if (event.key === Qt.Key_Escape) {
-                        root.close(); event.accepted = true;
-                    } else if (event.key === Qt.Key_F && (event.modifiers & Qt.ControlModifier)) {
-                        carousel.searchVisible = true;
-                        searchInput.forceActiveFocus();
-                        event.accepted = true;
-                    } else if (event.key === Qt.Key_Left || event.key === Qt.Key_H) {
-                        decrementCurrentIndex(); event.accepted = true;
-                    } else if (event.key === Qt.Key_Right || event.key === Qt.Key_L) {
-                        incrementCurrentIndex(); event.accepted = true;
-                    } else if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
-                        if (currentItem) currentItem.pickWallpaper();
-                        event.accepted = true;
-                    }
-                }
+                Keys.onPressed: event => carousel.handleKey(event, pathView, false)
 
                 onCountChanged: carousel.tryFocus()
                 onCurrentIndexChanged: {
                     carousel.heldIndex = -1;
-                    holdTimer.restart();
+                    if (carousel.enableHoldExpand)
+                        holdTimer.restart();
                 }
 
                 readonly property real _pathLen: pathItemCount * carousel.itemWidth
@@ -611,7 +665,7 @@ Item {
                 spacing: 0
                 orientation: ListView.Horizontal
                 clip: false
-                cacheBuffer: 5000
+                cacheBuffer: carousel.itemWidth * 3
 
                 highlightRangeMode: ListView.StrictlyEnforceRange
                 preferredHighlightBegin: (width / 2) - (carousel.itemWidth / 2)
@@ -621,36 +675,13 @@ Item {
 
                 focus: !root._isInfinite && !carousel.searchVisible && overlay.visible
 
-                Keys.onPressed: event => {
-                    if (carousel.confirmingIndex >= 0) { event.accepted = true; return; }
-                    if (event.key === Qt.Key_Escape) {
-                        root.close(); event.accepted = true;
-                    } else if (event.key === Qt.Key_F && (event.modifiers & Qt.ControlModifier)) {
-                        carousel.searchVisible = true;
-                        searchInput.forceActiveFocus();
-                        event.accepted = true;
-                    } else if (event.key === Qt.Key_Left || event.key === Qt.Key_H) {
-                        if (currentIndex > 0) decrementCurrentIndex();
-                        else if (root._wrapsIndex) currentIndex = count - 1;
-                        event.accepted = true;
-                    } else if (event.key === Qt.Key_Right || event.key === Qt.Key_L) {
-                        if (currentIndex < count - 1) incrementCurrentIndex();
-                        else if (root._wrapsIndex) currentIndex = 0;
-                        event.accepted = true;
-                    } else if (event.key === Qt.Key_Home) {
-                        currentIndex = 0; event.accepted = true;
-                    } else if (event.key === Qt.Key_End) {
-                        currentIndex = count - 1; event.accepted = true;
-                    } else if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
-                        if (currentItem) currentItem.pickWallpaper();
-                        event.accepted = true;
-                    }
-                }
+                Keys.onPressed: event => carousel.handleKey(event, listView, true)
 
                 onCountChanged: carousel.tryFocus()
                 onCurrentIndexChanged: {
                     carousel.heldIndex = -1;
-                    holdTimer.restart();
+                    if (carousel.enableHoldExpand)
+                        holdTimer.restart();
                 }
             }
         }

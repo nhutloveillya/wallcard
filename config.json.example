@@ -2,5 +2,8 @@
     "wallpaper_path": "$HOME/Pictures/Wallpapers",
     "cache_path": "$HOME/.cache/quickshell/thumbs/",
     "number_of_pictures": 7,
-    "cache_batch_size": 70
+    "cache_batch_size": 70,
+    "item_width": 300,
+    "item_height": 420,
+    "border_width": 6
 }

@@ -15,9 +15,10 @@ ShellRoot {
             id: configs
             property string wallpaper_path
             property string cache_path
-            property int number_of_pictures
             property string border_color
-            property int cache_batch_size
+            property int item_width: 300
+            property int item_height: 420
+            property int border_width: 6
         }
     }
 
@@ -30,15 +31,17 @@ ShellRoot {
         cfg: ({
             "wallpaperDirectory": configs.wallpaper_path,
             "cachePath": configs.cache_path,
-            "cacheSize": configs.cache_batch_size || 20,
-            "itemWidth": 300,
-            "itemHeight": 420,
-            "borderWidth": 4,
+            "borderColor": configs.border_color,
+            "itemWidth": configs.item_width > 0 ? configs.item_width : 300,
+            "itemHeight": configs.item_height > 0 ? configs.item_height : 420,
+            "borderWidth": configs.border_width >= 0 ? configs.border_width : 6,
             "overlayOpacity": 85,
             "cornerRadius": 12,
-            "selectedScale": 110,
+            "selectedScale": 140,
             "expandSelected": true,
-            "carouselMode": "wrap"
+            "expandMultiplier": 165,
+            "expandHeightMultiplier": 100,
+            "carouselMode": "infinite"
         })
 
         // Handle the wallpaper selection signal
